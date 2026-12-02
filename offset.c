@@ -4,7 +4,7 @@
 
   Part of grblHAL
 
-  grblHAL (c) 2024-2025 Terje Io
+  grblHAL (c) 2024-2026 Terje Io
 
   grblHAL is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -48,54 +48,57 @@ static on_spindle_selected_ptr on_spindle_selected;
 
 static void onSpindleSelected (spindle_ptrs_t *spindle)
 {
-    static spindle_id_t default_spindle_id = -1, laser_spindle_id = -1;
+    static bool offset_applied = false;
 
-    if(default_spindle_id == -1)
-        default_spindle_id = spindle->id;
+    if(on_spindle_selected)
+        on_spindle_selected(spindle);
 
-    if(sys.driver_started && (plugin_settings.offset[0].x != 0.0f || plugin_settings.offset[0].y != 0.0f)) {
+    if(!sys.driver_started)
+        offset_applied = spindle->cap.laser;
+
+    else if(plugin_settings.offset[0].x != 0.0f || plugin_settings.offset[0].y != 0.0f) {
 
         bool move_offset;
         coord_data_t target;
-        plan_line_data_t plan_data;
-
-        plan_data_init(&plan_data);
-        plan_data.condition.rapid_motion = On;
 
         protocol_buffer_synchronize();
         system_convert_array_steps_to_mpos(target.values, sys.position);
 
-        if((move_offset = spindle->id != default_spindle_id && spindle->cap.laser && laser_spindle_id == -1)) {
-            laser_spindle_id = spindle->id;
+        if((move_offset = spindle->cap.laser && !offset_applied)) {
+            offset_applied = true;
             target.x += plugin_settings.offset[0].x;
             target.y += plugin_settings.offset[0].y;
-        } else if((move_offset = laser_spindle_id != -1)) {
-            laser_spindle_id = -1;
+        } else if((move_offset = !spindle->cap.laser && offset_applied)) {
+            offset_applied = false;
             target.x -= plugin_settings.offset[0].x;
             target.y -= plugin_settings.offset[0].y;
         }
 
         if(move_offset) {
+
+            plan_line_data_t plan_data;
+
+            plan_data_init(&plan_data);
+            plan_data.condition.rapid_motion = On;
+
             if(mc_line(target.values, &plan_data)) {
+
                 protocol_buffer_synchronize();
                 sync_position();
 
                 if(settings.pwm_spindle.flags.g92offset) {
 
-                    gc_state.g92_offset.coord.values[0] += plugin_settings.offset[0].x * (laser_spindle_id == -1 ? -1.0f : 1.0f);
-                    gc_state.g92_offset.coord.values[1] += plugin_settings.offset[0].y * (laser_spindle_id == -1 ? -1.0f : 1.0f);
+                    gc_state.g92_offset.coord.values[0] += plugin_settings.offset[0].x * (offset_applied ? 1.0f : -1.0f);
+                    gc_state.g92_offset.coord.values[1] += plugin_settings.offset[0].y * (offset_applied ? 1.0f : -1.0f);
 
-    // save?                if(!settings.flags.g92_is_volatile)
-    //                    settings_write_coord_data(CoordinateSystem_G92, &gc_state.g92_coord_offset); // Save G92 offsets to non-volatile storage
+// save?                if(!settings.flags.g92_is_volatile)
+//                    settings_write_coord_data(CoordinateSystem_G92, &gc_state.g92_coord_offset); // Save G92 offsets to non-volatile storage
 
                     system_flag_wco_change();
                 }
             } // else alarm?
         }
     }
-
-    if(on_spindle_selected)
-        on_spindle_selected(spindle);
 }
 
 static bool is_setting_available (const setting_detail_t *setting, uint_fast16_t offset)
@@ -152,7 +155,7 @@ static void onReportOptions (bool newopt)
     on_report_options(newopt);
 
     if(!newopt)
-        report_plugin("Spindle offset", "0.04");
+        report_plugin("Spindle offset", "0.05");
 }
 
 void spindle_offset_init (void)
